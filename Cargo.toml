@@ -1,0 +1,59 @@
+[package]
+name = "hugeicons-gpui"
+version = "0.0.1"
+edition = "2024"
+description = "Typed Hugeicons SVGs for GPUI and GPUI Fast, with full or selective asset embedding"
+license = "MIT"
+readme = "README.md"
+documentation = "https://docs.rs/hugeicons-gpui"
+repository = "https://github.com/NedRoe/hugeicons-gpui"
+keywords = [
+    "gpui",
+    "gpui-fast",
+    "icons",
+    "hugeicons",
+    "svg",
+]
+categories = ["gui", "visualization"]
+publish = ["crates-io"]
+include = [
+    "/Cargo.toml", "/Cargo.lock", "/build.rs", "/src/**", "/examples/**",
+    "/assets/index.txt", "/assets/index-aliases.txt", "/assets/hugeicons/*.svg",
+    "/README.md", "/README.zh-CN.md", "/LICENSE", "/LICENSE-Hugeicons.md",
+    "/scripts/sync.py", "/upstream.json",
+]
+
+[package.metadata.docs.rs]
+default-target = "x86_64-unknown-linux-gnu"
+no-default-features = true
+features = ["gpui", "bundled"]
+
+[features]
+default = ["gpui", "bundled"]
+gpui = ["dep:gpui"]
+gpui-fast = ["dep:gpui-fast"]
+bundled = ["dep:anyhow", "dep:rust-embed"]
+
+[dependencies]
+anyhow = { version = "1", optional = true }
+gpui = { version = "=0.3.0", optional = true, default-features = false }
+gpui-fast = { package = "gpui-fast", version = "=0.1.23", optional = true, default-features = false }
+
+[dev-dependencies]
+gpui_platform = { package = "gpui_platform", version = "=0.3.0", features = ["font-kit", "multithreaded", "x11"] }
+gpui-fast-platform = { package = "gpui-fast-platform", version = "=0.1.23", features = ["font-kit", "multithreaded", "x11", "windows-manifest-provided-by-host"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rust-embed = { version = "8", features = ["interpolate-folder-path", "include-exclude"], optional = true }
+
+[[example]]
+name = "preview"
+required-features = ["bundled", "gpui"]
+
+[[example]]
+name = "basic"
+required-features = ["bundled", "gpui"]
+
+[[example]]
+name = "gpui_kit"
+required-features = ["bundled", "gpui-fast"]

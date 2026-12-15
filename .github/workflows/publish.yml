@@ -1,0 +1,222 @@
+name: Release on GitHub and publish to crates.io
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release and publish (e.g. v0.0.2)'
+        required: true
+        type: string
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  verify:
+    name: Verify release
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Validate tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || {
+            echo "::error::Expected a version tag such as v0.0.2"
+            exit 1
+          }
+
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Record tagged commit
+        id: source
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release version
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          with open("Cargo.toml", "rb") as f:
+              package = tomllib.load(f)["package"]
+          if package["name"] != "hugeicons-gpui":
+              raise SystemExit("Unexpected crate name")
+          expected = "v" + package["version"]
+          actual = os.environ["TAG"]
+          print(f'{package["name"]} expects {expected}, received {actual}')
+          if actual != expected:
+              raise SystemExit(f"::error file=Cargo.toml::Expected {expected}, got {actual}")
+          PY
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          rustup default stable
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
+
+      - name: Check catalog and standalone features
+        run: |
+          cargo check --locked --no-default-features --lib
+          for feature in bundled gpui gpui-fast; do
+            cargo check --locked --no-default-features --features "$feature" --lib
+          done
+
+      - name: Test both backends separately, including examples and doctests
+        run: |
+          for backend in gpui gpui-fast; do
+            cargo test --locked --no-default-features --features "$backend,bundled" --all-targets
+            cargo test --locked --no-default-features --features "$backend,bundled" --doc
+          done
+
+      - name: Verify documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps --no-default-features --features gpui,bundled
+      - name: Verify publishable crate
+        run: cargo publish --locked --dry-run --registry crates-io
+
+  release:
+    name: Create GitHub Release
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          current=$(git rev-parse HEAD)
+          [[ "$current" == "${{ needs.verify.outputs.commit }}" ]] || {
+            echo "::error::Tag changed after verification"
+            exit 1
+          }
+          if draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [[ "$draft" != false ]]; then
+              echo "::error::Existing release is a draft. Publish it before retrying."
+              exit 1
+            fi
+            echo "Release $TAG already published. Keeping existing notes."
+            exit 0
+          fi
+
+          python3 - <<'PY' > release-notes.md
+          import os
+          version = os.environ["TAG"].removeprefix("v")
+          repo = os.environ["GH_REPO"]
+          print(f"""## Installation
+
+          Add one of these entries under `[dependencies]` in `Cargo.toml`.
+
+          **GPUI (default)**
+
+          ```toml
+          hugeicons-gpui = "{version}"
+          ```
+
+          **GPUI Fast**
+
+          ```toml
+          hugeicons-gpui = {{ version = "{version}", default-features = false, features = ["gpui-fast", "bundled"] }}
+          ```
+
+          > [!IMPORTANT]
+          > Choose one backend. The default features enable `gpui`, so set `default-features = false` when using `gpui-fast`.
+          > Keep `bundled` enabled to use the included SVG assets.
+
+          ## Resources
+
+          [crates.io](https://crates.io/crates/hugeicons-gpui/{version}) · [Documentation](https://docs.rs/hugeicons-gpui/{version}/hugeicons_gpui/) · [Repository](https://github.com/{repo})
+          """)
+          PY
+
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "Hugeicons GPUI $TAG" \
+            --notes-file release-notes.md \
+            --generate-notes
+
+  publish:
+    name: Publish to crates.io
+    needs: [verify, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Skip an already published version
+        id: registry
+        run: |
+          status=$(curl -sSL --retry 3 -w '%{http_code}' -o "$RUNNER_TEMP/versions.json" https://index.crates.io/hu/ge/hugeicons-gpui)
+          if [[ "$status" == 404 ]]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$status" == 200 ]] || {
+            echo "::error::Cannot verify the crates.io index"
+            exit 1
+          }
+          python3 - <<'PY'
+          import json, os
+          version = os.environ["TAG"][1:]
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "versions.json")) as f:
+              exists = any(json.loads(line)["vers"] == version for line in f)
+          if exists:
+              print(f"Already published {version}. Skipping upload.")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print(f"exists={str(exists).lower()}", file=f)
+          PY
+
+      - uses: actions/checkout@v6
+        if: steps.registry.outputs.exists != 'true'
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install Rust stable and build dependencies
+        if: steps.registry.outputs.exists != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
+
+      - name: Publish to crates.io
+        if: steps.registry.outputs.exists != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+        run: |
+          test -n "$CARGO_REGISTRY_TOKEN" || {
+            echo "::error::Missing CRATES_IO_TOKEN"
+            exit 1
+          }
+          cargo publish --locked --registry crates-io
