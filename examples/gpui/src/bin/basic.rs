@@ -1,4 +1,4 @@
-//! Run with cargo run --example basic.
+//! From examples/: `cargo run --locked --bin basic`.
 extern crate gpui as gpui;
 extern crate gpui_platform as gpui_platform;
 

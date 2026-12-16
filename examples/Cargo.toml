@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["gpui", "gpui-fast", "gpui-kit"]
+default-members = ["gpui"]
+
+[workspace.dependencies]
+hugeicons-gpui = { path = "..", default-features = false, features = ["bundled"] }

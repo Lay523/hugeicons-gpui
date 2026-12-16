@@ -1,0 +1,10 @@
+[package]
+name = "demo-gpui-fast"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hugeicons-gpui = { workspace = true, features = ["gpui-fast"] }
+gpui-fast = { package = "gpui-fast", version = "=0.1.23", default-features = false }
+gpui-fast-platform = { package = "gpui-fast-platform", version = "=0.1.23", features = ["font-kit", "multithreaded", "x11"] }

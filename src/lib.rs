@@ -40,8 +40,6 @@
 
 #[cfg(feature = "gpui-fast")]
 extern crate gpui_fast as gpui;
-#[cfg(all(feature = "gpui-fast", test))]
-extern crate gpui_fast_platform as gpui_platform;
 
 #[cfg(any(feature = "gpui", feature = "gpui-fast"))]
 mod icon;
@@ -117,6 +115,154 @@ macro_rules! icon_assets {
             fn list(&self, path: &str) -> $crate::__private::Result<::std::vec::Vec<$crate::__private::SharedString>> {
                 let paths: &[&str] = &[$($crate::__private::$icon.0),*];
                 Ok(paths.iter().copied().filter(|name| name.starts_with(path)).map(Into::into).collect())
+            }
+        }
+    };
+}
+
+/// Generate a Hugeicons adapter for GPUI Kit components.
+///
+/// The generated type implements GPUI Kit's `IconNamed` and `IntoElement`
+/// traits, allowing Hugeicons to be used directly in buttons, icons,
+/// and other components.
+///
+/// The calling crate must depend on `gpui-kit` with its `component`
+/// feature enabled.
+///
+/// # Full catalog
+///
+/// ```ignore
+/// hugeicons_gpui::gpui_kit!();
+///
+/// Button::new("search")
+///     .icon(HugeIcon::Search)
+///     .label("Search");
+/// ```
+///
+/// # Custom type name
+///
+/// ```ignore
+/// hugeicons_gpui::gpui_kit!(pub MyIcon);
+/// ```
+///
+/// # Selected icons
+///
+/// ```ignore
+/// hugeicons_gpui::gpui_kit!(pub HugeIcon, [
+///     Home,
+///     Search,
+///     Settings,
+/// ]);
+/// ```
+///
+/// # Renamed GPUI Kit dependency
+///
+/// ```ignore
+/// hugeicons_gpui::gpui_kit!(pub HugeIcon, kit);
+/// ```
+#[macro_export]
+macro_rules! gpui_kit {
+    // Default public adapter.
+    () => {
+        $crate::gpui_kit!(pub HugeIcon);
+    };
+
+    // Full catalog with a custom type name.
+    ($vis:vis $name:ident) => {
+        $crate::gpui_kit!($vis $name, gpui_kit);
+    };
+
+    // Selected icons with the default GPUI Kit dependency.
+    ($vis:vis $name:ident, [$($icon:ident),* $(,)?]) => {
+        $crate::gpui_kit!($vis $name, gpui_kit, [$($icon),*]);
+    };
+
+    // Full catalog with a custom GPUI Kit dependency name.
+    ($vis:vis $name:ident, $kit:ident) => {
+        $crate::gpui_kit!(@impl $vis $name, $kit, {
+            $crate::__hugeicon_constants!();
+        });
+    };
+
+    // Selected icons with a custom GPUI Kit dependency name.
+    ($vis:vis $name:ident, $kit:ident, [$($icon:ident),* $(,)?]) => {
+        $crate::gpui_kit!(@impl $vis $name, $kit, {
+            $(
+                pub const $icon: Self = Self($crate::IconName::$icon);
+            )*
+        });
+    };
+
+    // Shared adapter implementation.
+    (@impl $vis:vis $name:ident, $kit:ident, { $($constants:tt)* }) => {
+        /// A Hugeicons adapter for GPUI Kit components.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[repr(transparent)]
+        $vis struct $name(pub $crate::IconName);
+
+        #[allow(non_upper_case_globals)]
+        impl $name {
+            $($constants)*
+
+            /// Return the underlying Hugeicons identifier.
+            #[inline]
+            pub const fn icon_name(self) -> $crate::IconName {
+                self.0
+            }
+
+            /// Return the SVG asset path.
+            #[inline]
+            pub fn path(self) -> &'static str {
+                self.0.path()
+            }
+
+            /// Create a GPUI Kit icon entity.
+            #[inline]
+            pub fn view(
+                self,
+                cx: &mut ::$kit::App,
+            ) -> ::$kit::Entity<::$kit::component::Icon> {
+                ::$kit::component::Icon::new(self).view(cx)
+            }
+        }
+
+        impl ::$kit::component::IconNamed for $name {
+            #[inline]
+            fn path(self) -> ::$kit::SharedString {
+                self.0.path().into()
+            }
+        }
+
+        impl ::$kit::IntoElement for $name {
+            type Element =
+                <::$kit::component::Icon as ::$kit::IntoElement>::Element;
+
+            #[inline]
+            fn into_element(self) -> Self::Element {
+                ::$kit::IntoElement::into_element(
+                    ::$kit::component::Icon::new(self),
+                )
+            }
+        }
+
+        impl ::core::convert::From<$name> for ::$kit::AnyElement {
+            #[inline]
+            fn from(icon: $name) -> Self {
+                ::$kit::IntoElement::into_any_element(icon)
+            }
+        }
+
+        impl ::core::convert::From<$crate::IconName> for $name {
+            #[inline]
+            fn from(icon: $crate::IconName) -> Self {
+                Self(icon)
+            }
+        }
+
+        impl ::core::convert::From<$name> for $crate::IconName {
+            #[inline]
+            fn from(icon: $name) -> Self {
+                icon.0
             }
         }
     };

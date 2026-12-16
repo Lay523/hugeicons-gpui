@@ -39,21 +39,5 @@ anyhow = { version = "1", optional = true }
 gpui = { version = "=0.3.0", optional = true, default-features = false }
 gpui-fast = { package = "gpui-fast", version = "=0.1.23", optional = true, default-features = false }
 
-[dev-dependencies]
-gpui_platform = { package = "gpui_platform", version = "=0.3.0", features = ["font-kit", "multithreaded", "x11"] }
-gpui-fast-platform = { package = "gpui-fast-platform", version = "=0.1.23", features = ["font-kit", "multithreaded", "x11", "windows-manifest-provided-by-host"] }
-
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rust-embed = { version = "8", features = ["interpolate-folder-path", "include-exclude"], optional = true }
-
-[[example]]
-name = "preview"
-required-features = ["bundled", "gpui"]
-
-[[example]]
-name = "basic"
-required-features = ["bundled", "gpui"]
-
-[[example]]
-name = "gpui_kit"
-required-features = ["bundled", "gpui-fast"]

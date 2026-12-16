@@ -1,4 +1,4 @@
-//! cargo run --example preview
+//! From examples/: `cargo run --locked --bin preview`.
 use gpui::{prelude::*, *};
 use hugeicons_gpui::{HugeiconsAssets, Icon, IconName};
 use std::ops::Range;

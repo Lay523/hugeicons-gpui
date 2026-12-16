@@ -1,0 +1,9 @@
+[package]
+name = "demo-gpui-kit"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hugeicons-gpui = { workspace = true, features = ["gpui-fast"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }

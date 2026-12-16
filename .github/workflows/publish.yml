@@ -7,8 +7,10 @@ on:
         description: 'Existing tag to release and publish (e.g. v0.0.2)'
         required: true
         type: string
+
   push:
-    tags: ['v[0-9]*']
+    tags:
+      - 'v[0-9]*'
 
 permissions:
   contents: read
@@ -22,15 +24,19 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
   verify:
     name: Verify release
     if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
     outputs:
       commit: ${{ steps.source.outputs.commit }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+
     steps:
       - name: Validate tag
         run: |
@@ -39,73 +45,214 @@ jobs:
             exit 1
           }
 
-      - uses: actions/checkout@v6
+      - name: Checkout tagged source
+        uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
       - name: Record tagged commit
         id: source
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Verify release version
         run: |
           python3 - <<'PY'
-          import os, tomllib
+          import os
+          import tomllib
+
           with open("Cargo.toml", "rb") as f:
               package = tomllib.load(f)["package"]
+
           if package["name"] != "hugeicons-gpui":
               raise SystemExit("Unexpected crate name")
+
           expected = "v" + package["version"]
           actual = os.environ["TAG"]
+
           print(f'{package["name"]} expects {expected}, received {actual}')
+
           if actual != expected:
-              raise SystemExit(f"::error file=Cargo.toml::Expected {expected}, got {actual}")
+              raise SystemExit(
+                  f"::error file=Cargo.toml::Expected {expected}, got {actual}"
+              )
           PY
 
       - name: Install Rust stable
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
-          rustup default stable
+          rustup toolchain install stable \
+            --profile minimal \
+            --component rustfmt \
+            --no-self-update
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+          rustup default stable
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
 
-      - name: Check catalog and standalone features
+          sudo apt-get install -y \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libvulkan-dev
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            examples -> ../target
+          shared-key: hugeicons-gpui
+          cache-on-failure: true
+
+      # ---------------------------------------------------------------
+      # Formatting
+      # ---------------------------------------------------------------
+
+      - name: Check library formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check examples formatting
         run: |
-          cargo check --locked --no-default-features --lib
+          cargo fmt \
+            --manifest-path examples/Cargo.toml \
+            --all \
+            -- --check
+
+      # ---------------------------------------------------------------
+      # Library
+      # ---------------------------------------------------------------
+
+      - name: Check catalog without default features
+        run: |
+          cargo check \
+            --locked \
+            --no-default-features \
+            --lib
+
+      - name: Check standalone features
+        run: |
           for feature in bundled gpui gpui-fast; do
-            cargo check --locked --no-default-features --features "$feature" --lib
+            echo "::group::Checking feature $feature"
+
+            cargo check \
+              --locked \
+              --no-default-features \
+              --features "$feature" \
+              --lib
+
+            echo "::endgroup::"
           done
 
-      - name: Test both backends separately, including examples and doctests
+      - name: Test GPUI
         run: |
-          for backend in gpui gpui-fast; do
-            cargo test --locked --no-default-features --features "$backend,bundled" --all-targets
-            cargo test --locked --no-default-features --features "$backend,bundled" --doc
-          done
+          cargo test \
+            --locked \
+            --no-default-features \
+            --features gpui,bundled \
+            --lib
+
+          cargo test \
+            --locked \
+            --no-default-features \
+            --features gpui,bundled \
+            --doc
+
+      - name: Test GPUI Fast
+        run: |
+          cargo test \
+            --locked \
+            --no-default-features \
+            --features gpui-fast,bundled \
+            --lib
+
+          cargo test \
+            --locked \
+            --no-default-features \
+            --features gpui-fast,bundled \
+            --doc
+
+      # ---------------------------------------------------------------
+      # Independent examples workspace
+      # ---------------------------------------------------------------
+
+      - name: Test GPUI examples
+        working-directory: examples
+        run: |
+          cargo test \
+            --locked \
+            --package demo-gpui
+
+      - name: Test GPUI Fast example
+        working-directory: examples
+        run: |
+          cargo test \
+            --locked \
+            --package demo-gpui-fast
+
+      - name: Test GPUI Kit example
+        working-directory: examples
+        run: |
+          cargo test \
+            --locked \
+            --package demo-gpui-kit
+
+      # ---------------------------------------------------------------
+      # Documentation and packaging
+      # ---------------------------------------------------------------
 
       - name: Verify documentation
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --no-deps --no-default-features --features gpui,bundled
+        run: |
+          cargo doc \
+            --locked \
+            --no-deps \
+            --no-default-features \
+            --features gpui,bundled
+
+      - name: Verify package contents
+        run: |
+          cargo package \
+            --locked \
+            --list > "$RUNNER_TEMP/package-files.txt"
+
+          if grep -q '^examples/' "$RUNNER_TEMP/package-files.txt"; then
+            echo "::error::Examples workspace must not be included in the published crate"
+            exit 1
+          fi
+
+          echo "Package contents verified."
+
       - name: Verify publishable crate
-        run: cargo publish --locked --dry-run --registry crates-io
+        run: |
+          cargo publish \
+            --locked \
+            --dry-run \
+            --registry crates-io
+
+  # -------------------------------------------------------------------
+  # GitHub Release
+  # -------------------------------------------------------------------
 
   release:
     name: Create GitHub Release
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+
     permissions:
       contents: write
+
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout tagged source
+        uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
@@ -116,107 +263,225 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+
         run: |
           current=$(git rev-parse HEAD)
-          [[ "$current" == "${{ needs.verify.outputs.commit }}" ]] || {
+
+          [[ "$current" == "$VERIFIED_COMMIT" ]] || {
             echo "::error::Tag changed after verification"
             exit 1
           }
-          if draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null); then
+
+          if draft=$(gh release view "$TAG" \
+            --json isDraft \
+            --jq '.isDraft' 2>/dev/null); then
+
             if [[ "$draft" != false ]]; then
               echo "::error::Existing release is a draft. Publish it before retrying."
               exit 1
             fi
+
             echo "Release $TAG already published. Keeping existing notes."
             exit 0
           fi
 
           python3 - <<'PY' > release-notes.md
           import os
+
           version = os.environ["TAG"].removeprefix("v")
           repo = os.environ["GH_REPO"]
+
           print(f"""## Installation
 
-          Add one of these entries under `[dependencies]` in `Cargo.toml`.
+          Add the following dependency to your `Cargo.toml`.
 
-          **GPUI (default)**
+          ### GPUI
 
           ```toml
           hugeicons-gpui = "{version}"
           ```
 
-          **GPUI Fast**
+          ### GPUI Fast
 
           ```toml
           hugeicons-gpui = {{ version = "{version}", default-features = false, features = ["gpui-fast", "bundled"] }}
           ```
 
+          ### GPUI Kit
+
+          ```toml
+          hugeicons-gpui = {{ version = "{version}", default-features = false, features = ["gpui-fast", "bundled"] }}
+          gpui-kit = {{ version = "=1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }}
+          ```
+
+          ```rust
+          hugeicons_gpui::gpui_kit!(pub HugeIcon);
+          ```
+
           > [!IMPORTANT]
-          > Choose one backend. The default features enable `gpui`, so set `default-features = false` when using `gpui-fast`.
-          > Keep `bundled` enabled to use the included SVG assets.
+          > Select one GPUI backend per application.
+          > Disable default features when using GPUI Fast.
+          > Enable `bundled` to use the included SVG assets.
+
+          ## Examples
+
+          ```bash
+          cd examples
+
+          cargo run --bin basic
+          cargo run --bin preview
+          cargo run -p demo-gpui-fast
+          cargo run -p demo-gpui-kit
+          ```
 
           ## Resources
 
-          [crates.io](https://crates.io/crates/hugeicons-gpui/{version}) · [Documentation](https://docs.rs/hugeicons-gpui/{version}/hugeicons_gpui/) · [Repository](https://github.com/{repo})
+          - [Crates.io](https://crates.io/crates/hugeicons-gpui/{version})
+          - [Documentation](https://docs.rs/hugeicons-gpui/{version}/hugeicons_gpui/)
+          - [Examples](https://github.com/{repo}/tree/v{version}/examples)
+          - [Repository](https://github.com/{repo})
           """)
           PY
+
+          flags=()
+
+          version_without_build="${TAG%%+*}"
+
+          if [[ "$version_without_build" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
 
           gh release create "$TAG" \
             --verify-tag \
             --title "Hugeicons GPUI $TAG" \
             --notes-file release-notes.md \
-            --generate-notes
+            --generate-notes \
+            "${flags[@]}"
+
+  # -------------------------------------------------------------------
+  # crates.io
+  # -------------------------------------------------------------------
 
   publish:
     name: Publish to crates.io
     needs: [verify, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+
     steps:
-      - name: Skip an already published version
+      - name: Check published version
         id: registry
         run: |
-          status=$(curl -sSL --retry 3 -w '%{http_code}' -o "$RUNNER_TEMP/versions.json" https://index.crates.io/hu/ge/hugeicons-gpui)
+          status=$(curl -sSL \
+            --retry 3 \
+            -w '%{http_code}' \
+            -o "$RUNNER_TEMP/versions.json" \
+            https://index.crates.io/hu/ge/hugeicons-gpui)
+
           if [[ "$status" == 404 ]]; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           [[ "$status" == 200 ]] || {
             echo "::error::Cannot verify the crates.io index"
             exit 1
           }
+
           python3 - <<'PY'
-          import json, os
+          import json
+          import os
+
           version = os.environ["TAG"][1:]
+
           with open(os.path.join(os.environ["RUNNER_TEMP"], "versions.json")) as f:
-              exists = any(json.loads(line)["vers"] == version for line in f)
+              exists = any(
+                  json.loads(line)["vers"] == version
+                  for line in f
+              )
+
           if exists:
               print(f"Already published {version}. Skipping upload.")
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               print(f"exists={str(exists).lower()}", file=f)
           PY
 
-      - uses: actions/checkout@v6
+      - name: Checkout verified commit
         if: steps.registry.outputs.exists != 'true'
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
 
-      - name: Install Rust stable and build dependencies
+      - name: Install Rust stable
         if: steps.registry.outputs.exists != 'true'
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
+          rustup toolchain install stable \
+            --profile minimal \
+            --no-self-update
+
           rustup default stable
+
+      - name: Install build dependencies
+        if: steps.registry.outputs.exists != 'true'
+        run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
+
+          sudo apt-get install -y \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libvulkan-dev
+
+      - name: Restore Rust cache
+        if: steps.registry.outputs.exists != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            examples -> ../target
+          shared-key: hugeicons-gpui
+          save-if: false
 
       - name: Publish to crates.io
         if: steps.registry.outputs.exists != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+
         run: |
           test -n "$CARGO_REGISTRY_TOKEN" || {
             echo "::error::Missing CRATES_IO_TOKEN"
             exit 1
           }
-          cargo publish --locked --registry crates-io
+
+          cargo publish \
+            --locked \
+            --registry crates-io
+
+      - name: Publish summary
+        env:
+          ALREADY_PUBLISHED: ${{ steps.registry.outputs.exists }}
+        run: |
+          VERSION="${TAG#v}"
+
+          {
+            echo "## Hugeicons GPUI $TAG"
+            echo ""
+
+            if [[ "$ALREADY_PUBLISHED" == "true" ]]; then
+              echo "This version was already published to crates.io."
+            else
+              echo "Successfully published to crates.io."
+            fi
+
+            echo ""
+            echo "- [GitHub Release](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)"
+            echo "- [Crates.io](https://crates.io/crates/hugeicons-gpui/$VERSION)"
+            echo "- [Documentation](https://docs.rs/hugeicons-gpui/$VERSION/hugeicons_gpui/)"
+          } >> "$GITHUB_STEP_SUMMARY"
