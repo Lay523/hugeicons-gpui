@@ -1,6 +1,6 @@
 [package]
 name = "hugeicons-gpui"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 description = "Typed Hugeicons SVGs for GPUI and GPUI Fast, with full or selective asset embedding"
 license = "MIT"
