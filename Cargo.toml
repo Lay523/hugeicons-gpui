@@ -41,3 +41,7 @@ gpui-fast = { package = "gpui-fast", version = "=0.1.23", optional = true, defau
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rust-embed = { version = "8", features = ["interpolate-folder-path", "include-exclude"], optional = true }
+
+[dev-dependencies]
+gpui_platform = { version = "=0.3.0", features = ["multithreaded", "x11"] }
+gpui-fast-platform = { package = "gpui-fast-platform", version = "=0.1.23", features = ["multithreaded", "x11", "windows-manifest-provided-by-host"] }

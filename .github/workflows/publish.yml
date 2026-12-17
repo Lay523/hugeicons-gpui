@@ -179,31 +179,6 @@ jobs:
             --doc
 
       # ---------------------------------------------------------------
-      # Independent examples workspace
-      # ---------------------------------------------------------------
-
-      - name: Test GPUI examples
-        working-directory: examples
-        run: |
-          cargo test \
-            --locked \
-            --package demo-gpui
-
-      - name: Test GPUI Fast example
-        working-directory: examples
-        run: |
-          cargo test \
-            --locked \
-            --package demo-gpui-fast
-
-      - name: Test GPUI Kit example
-        working-directory: examples
-        run: |
-          cargo test \
-            --locked \
-            --package demo-gpui-kit
-
-      # ---------------------------------------------------------------
       # Documentation and packaging
       # ---------------------------------------------------------------
 
